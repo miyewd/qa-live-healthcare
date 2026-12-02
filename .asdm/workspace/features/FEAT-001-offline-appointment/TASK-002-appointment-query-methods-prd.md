@@ -11,155 +11,192 @@
 
 ### 1.1 任务摘要
 
-在 store 中新增预约查询方法、固定时段常量与可用时段计算，为预约提交页和管理页提供统一的数据读取入口。
+在 `src/store/index.ts` 中新增预约查询方法、固定时段常量与可用时段计算逻辑，为预约提交页、我的预约页和医生诊室提供统一、只读的预约数据入口。
 
 ### 1.2 任务目标
 
-- 提供按患者、按医生、按预约 ID、按时段的查询方法。
-- 提供某医生某日期的可用时段列表，自动排除已占用的时段。
-- 保持查询逻辑集中在 store，页面不直接过滤 `state.appointments`。
+- 提供按患者、按医生、按预约 ID、按医生/日期/时段的查询方法。
+- 提供某医生某日期的可用时段列表，自动排除已被非取消预约占用的时段。
+- 提供可预约日期判断（今天起 14 天内），集中管理时段与天数常量。
 
-### 1.3 相关功能需求
+### 1.3 关联功能需求
 
-- 功能需求：REQ-002、REQ-003
-- 相关用户故事：故事 1、故事 2、故事 3
+- 功能需求：REQ-002（查询方法，按时段查询）、REQ-003（固定候选时段与可用时段计算）、REQ-007（仅 active 医生可预约的查询前提）。
+- 相关用户故事：故事 1（日期与时段选择、已占用时段不可提交）、故事 2（按患者查询预约）。
+- 非功能需求：4.3 可扩展性（时段常量与可预约天数集中定义）。
 
 ## 2. 详细需求
 
 ### 2.1 功能需求
 
-- 导出常量 `APPOINTMENT_TIME_SLOTS`：`['09:00', '09:30', '10:00', '10:30', '14:00', '14:30', '15:00', '15:30']`。
-- `getAppointmentsByPatient(patientId: string): Appointment[]`：按患者 ID 过滤。
-- `getAppointmentsByDoctor(doctorId: string): Appointment[]`：按医生 ID 过滤。
-- `getAppointmentById(id: string): Appointment | undefined`：按 ID 查找。
-- `getAppointmentsBySlot(doctorId: string, date: string, timeSlot: string): Appointment[]`：返回该时段非 `cancelled` 的预约。
-- `getAvailableSlots(doctorId: string, date: string): string[]`：返回未占用时段；医生 ID 为空或日期为空时返回全部候选时段。
+- 在 store 中导出常量 `APPOINTMENT_TIME_SLOTS`，值为 `['09:00', '09:30', '10:00', '10:30', '14:00', '14:30', '15:00', '15:30'] as const`。
+- 在 store 中导出常量 `MAX_APPOINTMENT_DAYS = 14`。
+- 新增以下只读方法，均返回新数组，不修改 `state.appointments`：
+  - `getAppointmentsByPatient(patientId: string): Appointment[]`：按 `patientId` 过滤。
+  - `getAppointmentsByDoctor(doctorId: string): Appointment[]`：按 `doctorId` 过滤。
+  - `getAppointmentById(id: string): Appointment | undefined`：按 ID 查找。
+  - `getAppointmentsBySlot(doctorId: string, date: string, timeSlot: string): Appointment[]`：按医生 + 日期 + 时段过滤，且只包含 `status !== 'cancelled'` 的记录。
+  - `isSlotAvailable(doctorId: string, date: string, timeSlot: string): boolean`：`getAppointmentsBySlot(...).length === 0`。
+  - `getAvailableTimeSlots(doctorId: string, date: string): string[]`：返回 `APPOINTMENT_TIME_SLOTS` 中 `isSlotAvailable` 为 `true` 的时段。
+  - `isBookableDate(date: string): boolean`：使用 `dayjs` 判断日期在「今天」到「今天 + 14 天」闭区间内。
+- 查询结果为数组 `filter` 的新引用，页面用 `computed` 包装即可自动响应 `reactive` 更新。
 
-### 2.2 技术要求
+### 2.2 技术需求
 
-- 所有方法添加到 `src/store/index.ts` 的 `store` 对象中，使用数组 `filter` / `find` / `some`。
-- 明确标注返回类型，不使用 `any`。
-- 时段常量集中定义，页面通过 store 或导入常量使用。
+- 在 `src/store/index.ts` 中新增 `import dayjs from 'dayjs'`（现有依赖，无新增包）。
+- 使用 `dayjs(date).isBetween(dayjs().startOf('day'), dayjs().add(MAX_APPOINTMENT_DAYS, 'day').endOf('day'))` 或等价实现做日期区间判断。
+- 对非法日期字符串，`dayjs(date).isValid()` 为 `false` 时直接返回 `false`，避免无效日期被误判为可预约。
+- 所有方法显式标注返回类型，符合 `.asdm/contexts/standard-coding-style.md` 的类型规范。
+- 不引入索引 Map、缓存或分页；当前数据量极小，线性扫描即可。
 
 ### 2.3 约束与限制
 
-- 本任务不实现新增或变更预约的方法。
-- 占用判定排除 `cancelled`，`completed` 仍占用历史时段。
-- 无后端校验、无并发控制，仍为纯内存查询。
+- 本任务只实现查询，不实现新增、状态变更与冲突写入拦截（由 TASK-003 负责）。
+- 不修改 `Appointment` 类型与种子数据（由 TASK-001 负责）。
+- 不新增测试框架；以 `npm run build` 做确定性验证。
+- 时段占用判定以「非 `cancelled` 预约」为准，`completed` 仍占用历史时段。
 
 ## 3. 实现方案
 
 ### 3.1 推荐方法
 
-先实现基础查询，再基于 `getAppointmentsBySlot` 实现 `getAvailableSlots`，避免重复过滤逻辑。
+- 将常量放在 `Appointment` 类型定义之后、store 方法之前，方便页面直接导入。
+- 查询方法集中在 `getQuestionsByDoctor` 等既有查询方法附近，保持 store 方法分组清晰。
+- `getAvailableTimeSlots` 复用 `isSlotAvailable`，避免重复实现冲突判断。
 
-### 3.2 实现步骤
+### 3.2 实施步骤
 
-1. 在 `src/store/index.ts` 定义并导出 `APPOINTMENT_TIME_SLOTS`。
-2. 依次实现四个查询方法。
-3. 实现 `getAvailableSlots`，对每个候选时段调用占用判断。
-4. 执行确定性校验：
-   - `grep -q "getAvailableSlots" src/store/index.ts` 退出码为 0。
-   - `grep -q "APPOINTMENT_TIME_SLOTS" src/store/index.ts` 退出码为 0。
-   - `npm run build` 退出码为 0。
+1. 在 `src/store/index.ts` 导入 `dayjs` 与 `APPOINTMENT_TIME_SLOTS` 所需的类型。
+2. 定义并导出时段常量与天数常量。
+3. 依次实现按患者、按医生、按 ID、按时段的查询方法。
+4. 实现 `isSlotAvailable`、`getAvailableTimeSlots` 与 `isBookableDate`。
+5. 运行 `npm run build` 验证类型与构建。
 
-### 3.3 技术考虑
+**验证步骤**：执行 `npm run build`，必须以退出码 0 结束；启动 `npm run dev` 后在浏览器控制台调用 `store.getAvailableTimeSlots('doc001', '2026-12-03')`，确认返回数组且不含已占用时段。
 
-- 日期参数统一为 `YYYY-MM-DD` 字符串，不做时区转换。
-- 查询结果为数组引用，页面应使用 `computed` 包装，不要在模板中直接调用过滤方法。
+### 3.3 技术考量
 
-### 3.4 项目上下文参考
+- `getAppointmentsBySlot` 必须排除 `cancelled`，否则取消后时段无法释放。
+- `isBookableDate` 的边界应包含今天与第 14 天；使用 `startOf('day')` / `endOf('day')` 避免时分秒导致的边界错误。
+- 返回 `string[]` 的时段顺序应与 `APPOINTMENT_TIME_SLOTS` 一致，便于页面直接渲染 `a-select-option`。
 
-- `.asdm/contexts/api.md`：现有 store 程序接口风格
-- `.asdm/contexts/data-models.md`：数据访问模式
+### 3.4 项目上下文引用
+
+- `.asdm/contexts/api.md`：store 程序接口清单与「无 HTTP API」前提。
+- `.asdm/contexts/data-models.md`：数据访问模式与线性查询约定。
+- `.asdm/contexts/standard-coding-style.md`：显式返回类型与命名规范。
+- `src/store/index.ts`、`src/views/Consultation.vue`：现有 `dayjs` 与 `computed` 用法参考。
 
 ## 4. 验收标准
 
 ### 4.1 主要标准
 
-- **标准 1**：所有查询方法存在。
-  - 验证方式：`grep -E "getAppointmentsByPatient|getAppointmentsByDoctor|getAppointmentById|getAppointmentsBySlot|getAvailableSlots" src/store/index.ts`
-  - **验证工具**：grep（退出码 0）
-- **标准 2**：构建与类型检查通过。
-  - 验证方式：`npm run build`
-  - **验证工具**：vue-tsc + Vite（退出码 0）
-- **标准 3**：种子数据下可用时段数量小于候选时段数量。
-  - 验证方式：启动应用后在预约页调用方法观察返回；本任务无页面，改用代码走查确认过滤条件包含 `status !== 'cancelled'`。
-  - **验证工具**：grep + 构建（退出码 0）
+- **标准 1**：7 个查询/判断方法均已导出且返回类型正确。
+  - 验证方法：检查方法签名与返回类型，构建过程执行类型检查。
+  - **验证工具**：`npm run build`，退出码 0。
+- **标准 2**：`isSlotAvailable` 对已有非取消预约的时段返回 `false`，对 `cancelled` 预约占用的时段返回 `true`。
+  - 验证方法：在浏览器控制台对种子数据中已占用时段与已取消时段分别调用。
+  - **验证工具**：`npm run dev` 手动调用 + `npm run build` 退出码 0。
+- **标准 3**：`getAvailableTimeSlots` 返回 8 个候选时段的子集，且不包含已占用时段。
+  - 验证方法：控制台调用并对比 `APPOINTMENT_TIME_SLOTS`。
+  - **验证工具**：`npm run dev` 手动调用 + `npm run build` 退出码 0。
+- **标准 4**：`isBookableDate` 对今天、今天 +14 天返回 `true`，对昨天、今天 +15 天及非法字符串返回 `false`。
+  - 验证方法：控制台分别传入对应日期字符串。
+  - **验证工具**：`npm run dev` 手动调用 + `npm run build` 退出码 0。
 
 ### 4.2 边界情况
 
-- 医生 ID 不存在：返回空预约列表或全部候选时段。
-- 日期为空：返回全部候选时段。
-- 所有时段已占用：返回空数组。
+- 医生 ID 不存在时，查询方法返回空数组或 `undefined`，不抛异常。
+- 日期格式不是 `YYYY-MM-DD` 时，`isBookableDate` 返回 `false`。
+- 同一医生同一日期存在多条 `cancelled` 记录时，该时段仍视为可用。
+- `completed` 预约仍视为占用时段。
 
-### 4.3 负面测试
+### 4.3 反向测试
 
-- `cancelled` 预约不应占用时段，其时段必须出现在可用列表中。
-- `completed` 预约仍占用时段，其时段不应出现在可用列表中。
+- 删除 `getAppointmentsBySlot` 中的 `status !== 'cancelled'` 条件后，取消时段应无法恢复可选（用于验证逻辑正确性，验证后恢复）。
+- 传入非法日期 `2026-13-40` 时不得返回 `true`。
+- 查询方法不得直接修改 `state.appointments`；调用前后数组长度与状态不变。
 
-## 5. 依赖
+## 5. 依赖关系
 
 ### 5.1 任务依赖
 
-- **依赖于**：TASK-001
-- **阻塞**：TASK-003、TASK-005
+- **依赖于**：TASK-001（依赖 `Appointment` 类型与 `state.appointments`）。
+- **阻塞**：TASK-003（变更方法需复用时段查询）、TASK-005（提交页需要可用时段）。
 
 ### 5.2 外部依赖
 
-- 库：Vue 3 `reactive`
-- 服务：无
+- 库：`dayjs ^1.11.19`（现有依赖）。
+- 数据：`src/data/appointment-list.json`（来自 TASK-001）。
 
 ### 5.3 前置条件
 
-- `Appointment` 类型与 `state.appointments` 已存在。
+- TASK-001 已完成，`Appointment` 与 `appointments` 可用。
+- 已阅读 `.asdm/contexts/api.md` 中 store 方法风格。
 
-## 6. 预估工作量
+## 6. 预估工时
+
+### 6.1 工时预估
 
 - **预估工时**：1.5 小时
-- **复杂度**：中
-- **风险**：低
+- **复杂度**：Medium
+- **风险**：Low
 
-### 6.1 工作量影响因素
+### 6.2 影响因素
 
-- 方法数量较多但逻辑相似；可用时段计算需要正确处理取消状态。
+- 日期区间边界与取消状态排除容易遗漏，需要逐项验证。
+- 方法数量较多但逻辑简单，主要在类型标注与命名一致性上耗时。
 
 ## 7. 测试策略
 
 ### 7.1 自动化验证（必需）
 
-- **构建验证**：`npm run build`
-- **测试执行**：当前项目未配置测试框架，N/A。
-- **代码质量**：当前项目无 lint 脚本，N/A。
-- **类型检查**：由 `npm run build` 承担。
-- **退出标准**：所有可执行验证命令退出码为 0。
+- **构建验证**：`npm run build`。
+- **类型检查**：由 `vue-tsc -b` 覆盖。
+- **代码质量**：无 lint 脚本，不得声称已运行 lint。
+- **通过条件**：`npm run build` 退出码为 0。
 
 ### 7.2 单元测试
 
-- 未配置测试框架，N/A；不得声称已运行单元测试。
+- 单元测试要求：当前无测试框架与 `test` 脚本。
+- 测试覆盖率目标：不适用。
+- **验证命令**：无。
+- **成功标准**：不得声称已运行自动化测试。
 
 ### 7.3 集成测试
 
-- 未配置自动化测试环境，N/A。
+- 集成测试要求：通过浏览器控制台直接调用 store 方法验证数据链路。
+- 测试场景：已占用/已取消时段、日期边界、未知医生 ID。
+- **验证命令**：`npm run dev` 后手动调用。
+- **成功标准**：返回值符合第 4.1 节预期。
 
 ### 7.4 手动测试
 
-- 在浏览器控制台或临时脚本中调用 `store.getAvailableSlots('doc001', '2026-12-03')`，确认返回数组不含已占用时段。
+- 手动测试步骤：按 4.2、4.3 节在控制台逐一调用。
+- 用户验收标准：查询结果稳定、不修改状态、时段顺序正确。
+- **说明**：手动测试不能替代构建验证。
 
-## 8. 实现说明
+## 8. 实施说明
 
-- 时段常量可放在 `src/store/index.ts` 顶部并 `export`，便于页面导入。
-- 保持同步方法风格，不引入 Promise。
+- 常量使用 `as const`，避免在页面中被意外修改。
+- 所有方法保持同步，不返回 Promise，与现有 store 风格一致。
+- `getAppointmentsByPatient` / `getAppointmentsByDoctor` 不排序，排序由页面 `computed` 处理。
 
 ## 9. 风险与缓解
 
 ### 风险 1
 
-- **描述**：页面直接读取 `state.appointments` 并自行过滤，导致规则重复。
-- **影响**：中
-- **缓解**：代码评审时确认页面只调用 store 查询方法。
+- **描述**：日期边界判断使用当前时间，跨天运行可能导致手动验证结果变化。
+- **影响**：Low
+- **缓解措施**：验证时同时测试今天、+14 天、+15 天三点，不依赖固定日期字符串。
+
+### 风险 2
+
+- **描述**：时段冲突判定遗漏 `cancelled` 排除，导致取消后时段仍被占用。
+- **影响**：High
+- **缓解措施**：在 `getAppointmentsBySlot` 中统一过滤 `cancelled`，并作为 4.1 标准 2 的必测项。
 
 ## 10. 交付物
 
-- `src/store/index.ts` 中的时段常量与 5 个查询方法
-- 验证日志：`npm run build` 退出码 0、方法存在性检查退出码 0
+- 交付物 1：`src/store/index.ts` 中的时段常量、天数常量与 7 个查询/判断方法。
+- 交付物 2：验证结果——`npm run build` 退出码 0 的构建记录与控制台调用记录。

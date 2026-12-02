@@ -26,6 +26,8 @@
 | TASK-008 | 交互反馈与响应式样式 | TODO | [TASK-008-appointment-ux-and-responsive-styles-prd.md](./TASK-008-appointment-ux-and-responsive-styles-prd.md) | TASK-005, TASK-006, TASK-007 | 1 小时 | 2026-12-02 | 2026-12-02 |
 | TASK-009 | 上下文同步与构建验证 | TODO | [TASK-009-context-sync-and-build-validation-prd.md](./TASK-009-context-sync-and-build-validation-prd.md) | TASK-008 | 1 小时 | 2026-12-02 | 2026-12-02 |
 
-**任务数量校验**：共 9 个任务，不超过 10 个，符合功能 PRD 的任务数量约束。
+**任务数量校验**：共 9 个任务，不超过 10 个，符合功能 PRD 第 7.5 节的任务数量约束。
 
-**状态说明**：TODO → IN PROGRESS → DONE；遇到阻塞时使用 BLOCKED，取消时使用 CANCELLED。任务 PRD 已生成，但任务尚未开始执行。
+**状态说明**：TODO → IN PROGRESS → DONE；遇到阻塞时使用 BLOCKED，取消时使用 CANCELLED。任务 PRD 已基于当前 `feature-prd.md` 重新生成，任务尚未开始执行。
+
+**拆解依据**：功能 PRD 第 7 章「任务拆解原则」与第 7.6 节建议任务清单；所有任务均可通过 `npm run build`（`vue-tsc -b && vite build`）做确定性验证，当前项目未配置测试框架与 lint 脚本。

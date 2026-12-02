@@ -11,157 +11,192 @@
 
 ### 1.1 任务摘要
 
-注册预约相关页面路由，并在导航栏、首页和医生列表页添加预约入口，让患者能从现有页面进入预约流程。
+在 `src/router/index.ts` 注册预约提交页与我的预约页路由，并在顶部导航、首页开放诊室卡片和医生列表卡片中添加预约入口，使患者能从现有页面进入预约流程。
 
 ### 1.2 任务目标
 
-- 注册 `/appointment`、`/appointment/:doctorUsername`、`/appointments` 三条路由。
-- 在 `AppHeader.vue` 增加「预约」菜单并正确高亮。
-- 在首页与医生卡片提供预约入口，离线医生不可预约。
+- 注册 `/appointment`、`/appointment/:doctorUsername`、`/appointments` 三条路由，命名风格与现有 7 条路由一致。
+- 顶部导航增加「预约挂号」「我的预约」入口，`selectedKeys` 随路由变化正确高亮。
+- 首页与医生列表的在线医生卡片提供「预约挂号」按钮，离线医生不显示或禁用入口。
 
-### 1.3 相关功能需求
+### 1.3 关联功能需求
 
-- 功能需求：REQ-006
-- 相关用户故事：故事 1、故事 2
+- 功能需求：REQ-004（新增患者预约页与我的预约页）、REQ-006（首页/医生列表/导航栏预约入口）。
+- 相关用户故事：故事 1（选择医生并预约线下门诊）。
+- 技术要求：5.1 架构考虑（页面放入 `src/views/`，路由注册到 `src/router/index.ts`）。
 
 ## 2. 详细需求
 
 ### 2.1 功能需求
 
-- 在 `src/router/index.ts` 新增路由：
-  - `/appointment` → `Appointment`
-  - `/appointment/:doctorUsername` → `AppointmentWithDoctor`
-  - `/appointments` → `MyAppointments`
-- 在 `src/components/AppHeader.vue` 的横向菜单中新增「预约」项，图标使用 `CalendarOutlined`，并扩展 `watch` 使 `/appointment` 与 `/appointments` 高亮该项。
-- 在 `src/views/Home.vue` 增加「预约挂号」入口，跳转到 `/appointment`。
-- 在 `src/views/Doctors.vue` 医生卡片中增加「预约挂号」按钮；`isActive: false` 时禁用，在线时跳转到 `/appointment/${doctor.username}`。
+- 在 `src/router/index.ts` 顶部静态导入（与现有风格一致，不使用懒加载）：
+  - `AppointmentBooking` → `src/views/AppointmentBooking.vue`
+  - `MyAppointments` → `src/views/MyAppointments.vue`
+- 新增三条路由：
+  - `path: '/appointment'`，`name: 'Appointment'`，组件 `AppointmentBooking`。
+  - `path: '/appointment/:doctorUsername'`，`name: 'AppointmentRoom'`，组件 `AppointmentBooking`。
+  - `path: '/appointments'`，`name: 'MyAppointments'`，组件 `MyAppointments`。
+- 在 `src/components/AppHeader.vue` 的 `a-menu` 中新增两项，路径分别为 `/appointment`、`/appointments`，文案为「预约挂号」「我的预约」。
+- 保持 `AppHeader.vue` 现有 `watch(route.path)` 高亮逻辑正常工作，新增路径能被匹配。
+- 在 `src/views/Home.vue` 的开放诊室卡片中增加「预约挂号」按钮，跳转到 `/appointment/${doctor.username}`，仅对 `isActive: true` 医生可用。
+- 在 `src/views/Doctors.vue` 的医生卡片中增加「预约挂号」按钮，跳转到 `/appointment/${doctor.username}`，离线医生按钮禁用或不渲染。
+- 不改 `DoctorRoom.vue` 的登录守卫逻辑；`/appointment/:doctorUsername` 的医生有效性校验放在页面 `onMounted` 中（由 TASK-005 实现）。
 
-### 2.2 技术要求
+### 2.2 技术需求
 
-- 继续采用 `createWebHistory` 路由模式，路由组件使用懒加载或与普通路由一致的静态导入方式。
-- 图标从 `@ant-design/icons-vue` 引入，命名与现有图标一致。
-- 页面跳转通过 `router.push()`，不在模板中硬编码完整 URL。
+- 路由 `name` 使用 PascalCase，路径参数使用 camelCase `doctorUsername`，与 `/consultation/:doctorUsername` 保持一致。
+- 使用 `createWebHistory()` 现有模式，不新增 history 配置或路由守卫。
+- 所有跳转统一使用 `router.push()`，不在模板中硬编码完整 URL。
+- `AppHeader.vue` 的菜单项新增后保持响应式布局可用，窄屏适配由 TASK-008 统一处理。
 
 ### 2.3 约束与限制
 
-- 本任务只添加路由和入口，不实现页面内部逻辑；对应组件可先创建最小占位组件以保证构建通过。
-- 不修改现有问诊和医生登录入口行为。
+- 本任务只负责路由与入口，不实现页面内部逻辑（由 TASK-005、TASK-006 负责）；因此在页面文件尚未存在时，`npm run build` 会因找不到组件而失败，需与页面任务协同完成。
+- 不引入路由懒加载、动态导入或鉴权中间件。
+- 不新增第三方依赖。
+- 页面未实现前，点击入口可能得到空页面；最终验收需在 TASK-005/006 完成后进行完整走查。
 
 ## 3. 实现方案
 
 ### 3.1 推荐方法
 
-先注册路由并创建最小占位页面，再接入导航与卡片按钮，确保任何阶段构建都可通过。
+- 先修改 `src/router/index.ts`，按现有路由顺序把预约路由放在 `/consultation` 系列之后。
+- 再修改 `AppHeader.vue` 的 `menuItems` / 模板中的 `a-menu-item`，复用现有 `navigateTo` 或 `router.push` 方式。
+- 最后在 `Home.vue`、`Doctors.vue` 的医生卡片操作区追加按钮，绑定 `doctor.isActive` 条件。
 
-### 3.2 实现步骤
+### 3.2 实施步骤
 
-1. 在 `src/views/` 创建三个最小占位组件：`Appointment.vue`（同时用于 `AppointmentWithDoctor`）、`MyAppointments.vue`。
-2. 在 `src/router/index.ts` 注册三条路由。
-3. 修改 `AppHeader.vue` 菜单与路径高亮逻辑。
-4. 修改 `Home.vue` 与 `Doctors.vue` 入口。
-5. 执行确定性校验：
-   - `grep -E "path: '/appointment'|path: '/appointment/:doctorUsername'|path: '/appointments'" src/router/index.ts` 退出码为 0。
-   - `grep -q "CalendarOutlined" src/components/AppHeader.vue` 退出码为 0。
-   - `npm run build` 退出码为 0。
+1. 新增两个页面文件占位（由 TASK-005/006 填充内容），或直接与 TASK-005/006 同步提交。
+2. 在 `src/router/index.ts` 导入组件并注册三条路由。
+3. 在 `src/components/AppHeader.vue` 增加两个菜单项并验证高亮。
+4. 在 `src/views/Home.vue`、`src/views/Doctors.vue` 增加预约入口按钮。
+5. 运行 `npm run build` 后用 `npm run dev` 逐一点击入口验证。
 
-### 3.3 技术考虑
+**验证步骤**：执行 `npm run build` 要求退出码 0；启动 `npm run dev`，分别访问三条路由、点击导航与医生卡片按钮，确认跳转到正确路径且无控制台报错。
 
-- `/appointment/:doctorUsername` 与 `/appointment` 共用 `Appointment.vue`，后续由 TASK-005 读取路由参数预选医生。
-- 保持 `AppHeader.vue` 现有 `selectedKeys` 机制，避免引入新的导航状态。
+### 3.3 技术考量
 
-### 3.4 项目上下文参考
+- `/appointment/:doctorUsername` 与 `/appointment` 复用同一组件，页面通过 `route.params.doctorUsername` 预选医生；参数缺失时回退为医生下拉全选。
+- 首页与医生列表的入口必须排除 `isActive: false` 的医生（种子数据中为 `doc004`），否则会与 REQ-007 冲突。
+- `a-menu` 的 `selectedKeys` 逻辑需覆盖 `/appointment/:doctorUsername` 前缀，避免进入指定医生预约页时高亮消失；可在 `watch` 中按前缀匹配。
 
-- `.asdm/contexts/index.md`：路由与页面表
-- `.asdm/contexts/standard-coding-style.md`：Vue 组件与模板规范
+### 3.4 项目上下文引用
+
+- `.asdm/contexts/index.md`：路由表与页面职责索引。
+- `.asdm/contexts/api.md`：页面路由接口（非 HTTP）与访问约束。
+- `.asdm/contexts/standard-coding-style.md`：`router.push()` 与命名规范。
+- `src/router/index.ts`、`src/components/AppHeader.vue`、`src/views/Home.vue`、`src/views/Doctors.vue`：直接修改目标。
 
 ## 4. 验收标准
 
 ### 4.1 主要标准
 
-- **标准 1**：三条路由注册成功。
-  - 验证方式：grep 路由路径。
-  - **验证工具**：grep（退出码 0）
-- **标准 2**：导航菜单新增预约入口并高亮。
-  - 验证方式：启动 `npm run dev` 后访问 `/appointment`，观察菜单高亮；同时执行构建。
-  - **验证工具**：浏览器 + `npm run build`（退出码 0）
-- **标准 3**：医生列表在线医生可进入预约页，离线医生按钮禁用。
-  - 验证方式：打开 `/doctors` 检查按钮 `disabled` 状态。
-  - **验证工具**：浏览器 + `npm run build`
+- **标准 1**：三条路由注册成功，路径与名称符合第 2.1 节。
+  - 验证方法：检查 `src/router/index.ts`，并在浏览器地址栏逐一访问。
+  - **验证工具**：`npm run build` 退出码 0 + `npm run dev` 手动访问。
+- **标准 2**：导航栏两个入口可点击且高亮正确。
+  - 验证方法：点击菜单项并观察 `selectedKeys` 对应的菜单高亮。
+  - **验证工具**：`npm run dev` 手动走查 + `npm run build` 退出码 0。
+- **标准 3**：首页与医生列表中在线医生有预约入口，离线医生无有效入口。
+  - 验证方法：检查 `doc004`（`isActive: false`）卡片不显示或禁用按钮。
+  - **验证工具**：`npm run dev` 手动走查 + `npm run build` 退出码 0。
+- **标准 4**：点击医生卡片按钮跳转到 `/appointment/{username}`。
+  - 验证方法：点击 `doc001` 的预约按钮并检查地址栏。
+  - **验证工具**：`npm run dev` 手动走查。
 
 ### 4.2 边界情况
 
-- 直接访问 `/appointment/:doctorUsername` 且用户名不存在时，占位页不应崩溃（后续 TASK-005 补充提示）。
-- 移动端导航菜单收缩时，入口仍可访问。
+- 直接访问 `/appointment/not-exist` 时页面不崩溃，由 TASK-005 给出提示。
+- 刷新 `/appointments` 后页面仍可正常加载（SPA history 模式，静态托管需 fallback；原型本地开发由 Vite 处理）。
+- 窄屏下导航菜单不溢出（TASK-008 统一验证）。
 
-### 4.3 负面测试
+### 4.3 反向测试
 
-- 离线医生卡片不应出现可点击的预约按钮。
-- 原有 `/consultation`、`/doctor/room/:username` 路由不受影响。
+- 对 `isActive: false` 医生点击预约按钮不得跳转。
+- 路由 `name` 写成小写或与现有路由重名时，`npm run build` 或运行时应暴露问题，需修正。
+- 未登录医生账号不应影响患者预约入口的可见性。
 
-## 5. 依赖
+## 5. 依赖关系
 
 ### 5.1 任务依赖
 
-- **依赖于**：无
-- **阻塞**：TASK-005、TASK-006
+- **依赖于**：无（但页面组件由 TASK-005、TASK-006 提供，需协同完成才能通过构建）。
+- **阻塞**：TASK-005、TASK-006（依赖路由路径与参数名）。
 
 ### 5.2 外部依赖
 
-- 库：vue-router 4、`@ant-design/icons-vue`
-- 服务：无
+- 库：`vue-router ^4.6.3`（现有依赖）。
+- 组件：Ant Design Vue `a-menu`、`a-menu-item`、`a-button`、`a-badge`（现有 UI 库）。
 
 ### 5.3 前置条件
 
-- 现有路由表与布局组件可正常构建。
+- 已确认 `src/router/index.ts` 中现有 7 条路由与参数命名。
+- 已确认首页与医生列表的医生卡片渲染位置。
 
-## 6. 预估工作量
+## 6. 预估工时
+
+### 6.1 工时预估
 
 - **预估工时**：0.5 小时
-- **复杂度**：低
-- **风险**：低
+- **复杂度**：Low
+- **风险**：Low
 
-### 6.1 工作量影响因素
+### 6.2 影响因素
 
-- 涉及文件较多但改动均为入口级，逻辑简单。
+- 改动点分散在 4 个文件，但每处改动量小。
+- 菜单高亮前缀匹配需要稍加注意。
 
 ## 7. 测试策略
 
 ### 7.1 自动化验证（必需）
 
-- **构建验证**：`npm run build`
-- **测试执行**：当前项目未配置测试框架，N/A。
-- **代码质量**：当前项目无 lint 脚本，N/A。
-- **类型检查**：由 `npm run build` 承担。
-- **退出标准**：所有可执行验证命令退出码为 0。
+- **构建验证**：`npm run build`。
+- **类型检查**：由 `vue-tsc -b` 覆盖。
+- **代码质量**：无 lint 脚本，不得声称已运行 lint。
+- **通过条件**：`npm run build` 退出码为 0。
 
 ### 7.2 单元测试
 
-- 未配置测试框架，N/A。
+- 单元测试要求：当前无测试框架与 `test` 脚本。
+- 测试覆盖率目标：不适用。
+- **验证命令**：无。
+- **成功标准**：不得声称已运行自动化测试。
 
 ### 7.3 集成测试
 
-- 未配置自动化测试环境，N/A；通过路由跳转手动走查。
+- 集成测试要求：路由跳转与导航高亮的端到端手动走查。
+- 测试场景：三条直达路由、导航点击、医生卡片入口、离线医生禁用。
+- **验证命令**：`npm run dev` 后手动操作。
+- **成功标准**：地址栏路径与预期一致，页面无运行时错误。
 
 ### 7.4 手动测试
 
-- 依次点击导航「预约」、首页入口、在线医生卡片「预约挂号」，确认跳转目标正确。
+- 手动测试步骤：按 4.1 节逐项点击验证。
+- 用户验收标准：所有入口可达且路径正确。
+- **说明**：手动测试不能替代构建验证。
 
-## 8. 实现说明
+## 8. 实施说明
 
-- 占位页面仅用于保证构建通过，TASK-005 / TASK-006 将替换为完整实现。
-- 菜单 key 可使用 `appointment`，与路径前缀匹配。
+- 建议把预约菜单项放在「在线问诊」之后、「医生团队」之前，符合业务流程顺序。
+- 首页与医生列表的预约按钮文案统一为「预约挂号」，与功能 PRD 文案一致。
+- 本任务完成后需与 TASK-005/006 一起验收，单独提交会导致构建失败。
 
 ## 9. 风险与缓解
 
 ### 风险 1
 
-- **描述**：新增菜单项导致窄屏导航溢出。
-- **影响**：低
-- **缓解**：沿用 Ant Design Vue 菜单自适应行为，并在 TASK-008 做响应式检查。
+- **描述**：菜单项过多导致窄屏溢出。
+- **影响**：Low
+- **缓解措施**：由 TASK-008 在 `@media (max-width: 768px)` 中调整导航布局。
+
+### 风险 2
+
+- **描述**：`selectedKeys` 未覆盖动态路径，导致进入指定医生预约页时高亮丢失。
+- **影响**：Low
+- **缓解措施**：在 `watch(route.path)` 中使用 `path.startsWith('/appointment')` 匹配。
 
 ## 10. 交付物
 
-- `src/router/index.ts` 中的三条预约路由
-- `AppHeader.vue`、`Home.vue`、`Doctors.vue` 的入口改动
-- 占位页面组件
-- 验证日志：路由 grep 退出码 0、`npm run build` 退出码 0
+- 交付物 1：`src/router/index.ts` 中新增的三条路由。
+- 交付物 2：`src/components/AppHeader.vue`、`src/views/Home.vue`、`src/views/Doctors.vue` 中的预约入口改动。
+- 交付物 3：验证结果——`npm run build` 退出码 0 与路由走查记录。

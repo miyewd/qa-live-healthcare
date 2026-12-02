@@ -11,157 +11,197 @@
 
 ### 1.1 任务摘要
 
-实现预约新增与受控状态流转的 store 方法，包括时段冲突校验、确认、完成和取消，确保非法状态与重复预约无法写入内存。
+实现预约新增与受控状态流转的 store 方法：新增预约时校验医生在线、日期合法、时段空闲与事由非空；状态流转只允许 `pending → confirmed → completed` 与 `pending/confirmed → cancelled`，取消时释放时段并记录取消时间。
 
 ### 1.2 任务目标
 
-- 提供 `addAppointment` 并在冲突时拒绝写入。
-- 提供 `confirmAppointment` / `completeAppointment` / `cancelAppointment`，按状态机执行流转。
-- 取消预约时写入 `cancelTime` 并释放时段。
+- 提供 `addAppointment`，在非法或冲突情况下拒绝写入并返回失败结果。
+- 提供 `confirmAppointment`、`completeAppointment`、`cancelAppointment`，按状态机执行流转。
+- 所有变更集中在 store，页面只调用方法并依据返回值给出反馈。
 
-### 1.3 相关功能需求
+### 1.3 关联功能需求
 
-- 功能需求：REQ-002、REQ-007、REQ-008
-- 相关用户故事：故事 1、故事 2、故事 3
+- 功能需求：REQ-002（新增预约、更新状态）、REQ-007（状态与业务规则校验）、REQ-008（异步反馈由页面实现，store 保持同步）。
+- 相关用户故事：故事 1（提交生成 `pending`、冲突拦截）、故事 2（取消后状态变为 `cancelled` 且时段释放）、故事 3（医生确认/完成/取消）。
+- 成功标准：时段占用后不可重复预约、取消后恢复可选、状态流转正确同步。
 
 ## 2. 详细需求
 
 ### 2.1 功能需求
 
-- `addAppointment(payload: Omit<Appointment, 'id' | 'createTime' | 'cancelTime' | 'status'>): Appointment | null`：
-  - 校验医生存在且 `isActive: true`；校验患者 ID 非空。
-  - 校验 `date` 与 `timeSlot` 非空，且该时段无占用。
-  - 成功后生成 `id = apt${Date.now()}`、`createTime = new Date().toISOString()`、`status = 'pending'`、`cancelTime = null`。
-  - 冲突或非法参数返回 `null`，不修改 state。
-- `confirmAppointment(id: string): boolean`：仅 `pending → confirmed`。
-- `completeAppointment(id: string): boolean`：仅 `confirmed → completed`。
-- `cancelAppointment(id: string): boolean`：仅 `pending / confirmed → cancelled`，同时写入 `cancelTime`。
-- 内部统一状态流转校验函数，避免每个方法重复判断。
+- `addAppointment(payload: Omit<Appointment, 'id' | 'createTime' | 'status' | 'cancelTime'>): Appointment | null`：
+  - 校验医生存在且 `isActive === true`。
+  - 校验 `isBookableDate(payload.date) === true`。
+  - 校验 `payload.timeSlot` 属于 `APPOINTMENT_TIME_SLOTS`。
+  - 校验 `isSlotAvailable(payload.doctorId, payload.date, payload.timeSlot) === true`。
+  - 校验 `payload.reason.trim()` 非空。
+  - 通过后生成 `id = apt${Date.now()}`，`status = 'pending'`，`createTime = new Date().toISOString()`，`cancelTime = null`，push 到 `state.appointments` 并返回新对象；任一校验失败返回 `null` 且不修改状态。
+- `confirmAppointment(id: string): boolean`：仅当当前状态为 `pending` 时改为 `confirmed`，返回 `true`；否则返回 `false`。
+- `completeAppointment(id: string): boolean`：仅当当前状态为 `confirmed` 时改为 `completed`，返回 `true`；否则返回 `false`。
+- `cancelAppointment(id: string): boolean`：
+  - 仅当当前状态为 `pending` 或 `confirmed`，且就诊日期未过期（使用 `isBookableDate` 或 `dayjs(date).isBefore(dayjs().startOf('day')) === false` 判断）时允许取消。
+  - 通过后将 `status` 改为 `cancelled`，`cancelTime` 写为 `new Date().toISOString()`，返回 `true`；否则返回 `false`。
+  - 取消后该时段由 TASK-002 的 `isSlotAvailable` 自动恢复可用。
+- 所有方法保持同步，不处理 `setTimeout` 与 UI 提示。
 
-### 2.2 技术要求
+### 2.2 技术需求
 
-- 所有方法添加到 `src/store/index.ts`，复用 TASK-002 的 `getAppointmentById` 与 `getAppointmentsBySlot`。
-- 返回布尔值或实体，不抛异常；页面根据返回值显示 `message.success` / `message.error`。
-- 使用 `Omit` 与显式返回类型，不使用 `any`。
+- 复用 TASK-002 的 `isSlotAvailable`、`isBookableDate` 与 `APPOINTMENT_TIME_SLOTS`，不重复实现校验逻辑。
+- 使用 `Omit<Appointment, ...>` 约束新增入参，与 `addQuestion` 的签名风格一致。
+- 状态流转用显式 `if (appointment.status === ...)` 或常量映射表实现，禁止直接赋任意字符串。
+- 若同一毫秒内连续新增两条预约导致 ID 冲突，本原型不处理；可加注释说明边界。
+- 方法需显式标注返回类型，符合严格模式要求。
 
 ### 2.3 约束与限制
 
-- 无后端事务与并发控制；冲突校验仅在前端同步执行。
-- 不实现状态回退（如 `completed → confirmed`）。
-- 不实现删除预约，取消只改状态。
+- 不引入后端原子校验、数据库事务或并发控制；仅做单浏览器内存态同步校验。
+- 不修改 `Appointment` 类型与种子数据（TASK-001 范围）。
+- 不实现页面 loading、message 或确认弹窗（TASK-005~008 范围）。
+- 不新增测试框架；以 `npm run build` 与控制台调用做验证。
 
 ## 3. 实现方案
 
 ### 3.1 推荐方法
 
-先实现内部 `canTransition(from, to)` 状态机，再实现三个流转方法；新增预约在写入前调用时段占用查询。
+- 在 store 中紧邻查询方法之后新增变更方法，形成「查询 → 变更」的清晰分组。
+- `addAppointment` 采用「先校验、后 push」的顺序，所有失败分支统一 `return null`。
+- 状态流转方法通过 `getAppointmentById` 获取对象后修改其字段，依赖 `reactive` 自动触发页面更新。
 
-### 3.2 实现步骤
+### 3.2 实施步骤
 
-1. 在 store 中实现状态机辅助函数与 `ALLOWED_APPOINTMENT_TRANSITIONS`。
-2. 实现 `addAppointment` 的医生状态、时段冲突与 ID 生成逻辑。
+1. 在 store 中导入/确认 TASK-002 提供的常量与方法可用。
+2. 实现 `addAppointment` 的五项校验与对象生成。
 3. 实现 `confirmAppointment`、`completeAppointment`、`cancelAppointment`。
-4. 执行确定性校验：
-   - `grep -E "addAppointment|confirmAppointment|completeAppointment|cancelAppointment" src/store/index.ts` 退出码为 0。
-   - `npm run build` 退出码为 0。
+4. 在 `cancelAppointment` 中加入日期未过期校验与 `cancelTime` 写入。
+5. 运行 `npm run build` 验证；在控制台对种子数据执行正向与反向调用。
 
-### 3.3 技术考虑
+**验证步骤**：执行 `npm run build` 要求退出码 0；启动 `npm run dev`，在控制台依次调用新增（成功/冲突）、确认、完成、取消（合法/非法），核对返回值与 `store.state.appointments` 变化。
 
-- `Date.now()` 在同一毫秒内连续新增可能重复；原型规模下可接受，不做额外唯一性循环。
-- 取消后时段立即可用，因为占用查询排除 `cancelled`。
+### 3.3 技术考量
 
-### 3.4 项目上下文参考
+- `addAppointment` 失败时绝不能 push 部分字段的对象，否则后续页面会渲染异常。
+- `confirmAppointment` / `completeAppointment` 返回布尔值，便于页面决定 `message.success` 或 `message.error`。
+- `completed` 状态不可再取消；`completed` 仍占用历史时段，与 TASK-002 的冲突规则保持一致。
+- 过期判断应基于就诊日期的整天比较，避免当天预约被误判为过期。
 
-- `.asdm/contexts/data-models.md`：store 变更方法风格
-- `.asdm/contexts/api.md`：程序接口与失败响应约定
+### 3.4 项目上下文引用
+
+- `.asdm/contexts/api.md`：store 同步方法的失败返回约定（返回 `null` / `undefined` 或静默无操作）。
+- `.asdm/contexts/data-models.md`：Question 状态流转与校验分散模式的参考。
+- `.asdm/contexts/standard-coding-style.md`：严格模式与类型标注要求。
+- `src/store/index.ts`：现有 `addQuestion`、`answerQuestion` 的实现风格。
 
 ## 4. 验收标准
 
 ### 4.1 主要标准
 
-- **标准 1**：新增预约成功返回实体且状态为 `pending`。
-  - 验证方式：在浏览器控制台调用 `store.addAppointment({...})` 并观察返回对象；结合 `npm run build` 确认类型正确。
-  - **验证工具**：浏览器控制台 + `npm run build`（退出码 0）
-- **标准 2**：同一医生同一日期同一时段重复新增返回 `null`。
-  - 验证方式：连续两次调用 `store.addAppointment` 并确认第二次返回 `null`。
-  - **验证工具**：浏览器控制台 + `npm run build`
-- **标准 3**：非法状态流转返回 `false` 且不修改记录。
-  - 验证方式：对 `completed` 预约调用 `confirmAppointment`，确认返回 `false` 且状态未变。
-  - **验证工具**：浏览器控制台 + `npm run build`
+- **标准 1**：合法新增返回 `Appointment` 对象，字段完整且 `status === 'pending'`。
+  - 验证方法：控制台调用 `addAppointment({...})` 并打印返回值。
+  - **验证工具**：`npm run dev` 手动调用 + `npm run build` 退出码 0。
+- **标准 2**：医生离线、日期越界、时段冲突、事由为空时返回 `null` 且数组长度不变。
+  - 验证方法：对每种非法输入分别调用并对比 `state.appointments.length`。
+  - **验证工具**：`npm run dev` 手动调用 + `npm run build` 退出码 0。
+- **标准 3**：`pending → confirmed → completed` 流转成功，非法跃迁（如 `pending → completed`）返回 `false`。
+  - 验证方法：控制台按顺序调用三个方法并检查状态。
+  - **验证工具**：`npm run dev` 手动调用 + `npm run build` 退出码 0。
+- **标准 4**：取消合法预约后 `status === 'cancelled'`、`cancelTime` 非空，且该时段 `isSlotAvailable` 返回 `true`。
+  - 验证方法：控制台调用 `cancelAppointment` 后再调用 `isSlotAvailable`。
+  - **验证工具**：`npm run dev` 手动调用 + `npm run build` 退出码 0。
 
 ### 4.2 边界情况
 
-- 目标预约 ID 不存在时，三个流转方法均返回 `false`。
-- 取消已取消或已完成预约返回 `false`。
-- 医生为 `isActive: false` 时新增返回 `null`。
+- 对新患者（运行时创建）提交预约，`patientId` 为 `patient${Date.now()}`，应正常写入。
+- 就诊日期为今天时允许取消（未过期）。
+- 对已取消或已完成预约重复调用取消，返回 `false` 且不覆盖 `cancelTime`。
+- 对不存在的预约 ID 调用任意变更方法，返回 `false` / `null`，不抛异常。
 
-### 4.3 负面测试
+### 4.3 反向测试
 
-- 空 `date` / `timeSlot` 的新增请求必须返回 `null`。
-- 不存在的患者 ID 不应导致应用崩溃；本原型不强制存在性校验，但不得写入 `patientName` 为空的快照（由页面保证传入）。
+- 传入离线医生 `doc004` 的新增请求必须返回 `null`。
+- 传入已占用时段的新增请求必须返回 `null`。
+- 传入空白事由（`'   '`）的新增请求必须返回 `null`。
+- 直接把状态字符串改为非法值不得通过类型检查：`npm run build` 必须报错。
 
-## 5. 依赖
+## 5. 依赖关系
 
 ### 5.1 任务依赖
 
-- **依赖于**：TASK-001、TASK-002
-- **阻塞**：TASK-006、TASK-007
+- **依赖于**：TASK-001（类型与数据）、TASK-002（查询与校验方法）。
+- **阻塞**：TASK-006（取消操作）、TASK-007（确认/完成/取消操作）。
 
 ### 5.2 外部依赖
 
-- 库：Vue 3 `reactive`
-- 服务：无
+- 库：Vue 3.5 `reactive`、TypeScript 5.5（现有依赖）。
+- 数据：`src/data/appointment-list.json`（来自 TASK-001）。
 
 ### 5.3 前置条件
 
-- `Appointment` 类型、种子数据与查询方法已实现。
+- TASK-001、TASK-002 已完成并构建通过。
+- 已理解功能 PRD 中的状态机与冲突规则。
 
-## 6. 预估工作量
+## 6. 预估工时
+
+### 6.1 工时预估
 
 - **预估工时**：1.5 小时
-- **复杂度**：中
-- **风险**：中
+- **复杂度**：Medium
+- **风险**：Medium
 
-### 6.1 工作量影响因素
+### 6.2 影响因素
 
-- 状态机规则需要覆盖所有非法流转；时段冲突校验依赖 TASK-002 的正确性。
+- 校验分支较多，容易遗漏日期或状态边界。
+- 取消后时段释放依赖 TASK-002 的过滤逻辑，需联调验证。
 
 ## 7. 测试策略
 
 ### 7.1 自动化验证（必需）
 
-- **构建验证**：`npm run build`
-- **测试执行**：当前项目未配置测试框架，N/A。
-- **代码质量**：当前项目无 lint 脚本，N/A。
-- **类型检查**：由 `npm run build` 承担。
-- **退出标准**：所有可执行验证命令退出码为 0。
+- **构建验证**：`npm run build`。
+- **类型检查**：由 `vue-tsc -b` 覆盖。
+- **代码质量**：无 lint 脚本，不得声称已运行 lint。
+- **通过条件**：`npm run build` 退出码为 0。
 
 ### 7.2 单元测试
 
-- 未配置测试框架，N/A；不得声称已运行单元测试。
+- 单元测试要求：当前无测试框架与 `test` 脚本。
+- 测试覆盖率目标：不适用。
+- **验证命令**：无。
+- **成功标准**：不得声称已运行自动化测试。
 
 ### 7.3 集成测试
 
-- 未配置自动化测试环境，N/A；状态流转通过浏览器控制台与页面走查验证。
+- 集成测试要求：通过浏览器控制台验证新增/流转/取消与时段释放的完整链路。
+- 测试场景：合法新增、冲突拒绝、状态机流转、取消释放时段。
+- **验证命令**：`npm run dev` 后手动调用。
+- **成功标准**：所有调用返回值与状态变化符合 4.1 节。
 
 ### 7.4 手动测试
 
-- 依次验证：新增 → 确认 → 完成；新增 → 取消；对已完成预约再次取消应失败。
+- 手动测试步骤：按 4.2、4.3 节逐一调用并记录结果。
+- 用户验收标准：非法写入被拦截、合法流转即时反映在数组中。
+- **说明**：手动测试不能替代构建验证。
 
-## 8. 实现说明
+## 8. 实施说明
 
-- 状态机建议：`pending → confirmed`、`confirmed → completed`、`pending → cancelled`、`confirmed → cancelled`。
-- `cancelTime` 只在取消成功时写入，其他流转保持原值。
+- 建议为状态流转定义常量映射（如 `ALLOWED_TRANSITIONS`），减少散落的 `if` 判断。
+- `addAppointment` 的校验顺序建议为：医生 → 日期 → 时段常量 → 时段空闲 → 事由，便于定位失败原因。
+- 页面侧应依据返回的 `Appointment | null` 与 `boolean` 决定提示语，store 不直接调用 `message`。
 
 ## 9. 风险与缓解
 
 ### 风险 1
 
-- **描述**：页面绕过 store 直接修改 `appointment.status`，破坏状态机。
-- **影响**：中
-- **缓解**：代码评审确认页面只调用本任务提供的变更方法。
+- **描述**：取消过期预约未拦截，导致历史时段被错误释放。
+- **影响**：Medium
+- **缓解措施**：在 `cancelAppointment` 中显式比较就诊日期与当天起始时间，并作为必测项。
+
+### 风险 2
+
+- **描述**：非法状态写入破坏后续页面标签渲染。
+- **影响**：High
+- **缓解措施**：所有流转方法只接受固定状态字面量，并通过 `npm run build` 做类型检查。
 
 ## 10. 交付物
 
-- `src/store/index.ts` 中的 4 个变更方法与状态机规则
-- 验证日志：`npm run build` 退出码 0、方法存在性检查退出码 0
+- 交付物 1：`src/store/index.ts` 中的 4 个变更方法及其校验逻辑。
+- 交付物 2：验证结果——`npm run build` 退出码 0 与控制台正向/反向调用记录。
