@@ -5,7 +5,7 @@
 本文件是 AI 模型理解 `qa-live-healthcare` 工作区的入口，提供技术栈、业务域、目录结构、开发命令与上下文文件导航。AI 处理本工作区任务时应先阅读本文件，再按需要访问具体源码或上下文文件。
 
 - **工作区名称**：`qa-live-healthcare`
-- **项目描述**：在线医疗问诊平台前端原型（患者提交问题、医生登录并解答）
+- **项目描述**：在线医疗问诊平台前端原型（患者提交问题、医生登录并解答，并支持线下门诊预约挂号）
 - **上下文语言**：中文（依据当前环境响应语言与项目界面语言确定）
 - **最后更新**：2026-12-02
 
@@ -34,11 +34,18 @@
   3. 医生以用户名/密码登录，进入个人诊室（`/doctor/room/{username}`）。
   4. 医生查看待响应问题，文字回复或标记为「已口述解答」。
   5. 患者在「我的问题」中查看回复状态与内容。
+  6. 患者通过导航或医生卡片进入 `/appointment`，验证身份后选择在线医生、14 天内日期与空闲时段提交预约。
+  7. 患者在 `/appointments` 查看预约状态；允许时对未过期的 `pending` / `confirmed` 预约执行取消。
+  8. 医生在诊室的「预约管理」区查看归属自己的预约，执行确认、完成或取消。
+  9. 同一浏览器会话内，患者端与医生端共享同一份 `reactive` 状态，状态变更即时互见。
 - **关键业务规则**：
   - 仅 `isActive: true` 的医生可接诊、可被选择；医生列表页允许查看离线医生，但不能进入诊室。
   - 问题状态只有 `pending` / `answered` 两种，回复时间为 ISO 字符串。
   - 患者诊室链接格式：`/consultation/{doctorUsername}`；医生后台：`/doctor/room/{username}`。
   - 医生后台在挂载时校验登录状态，未登录或账号不匹配则跳转 `/doctor/login`。
+  - 预约仅可选择 `isActive: true` 的医生；日期范围为今天起 14 天；候选时段固定为 8 个。
+  - 同一医生 + 日期 + 时段的非 `cancelled` 预约视为占用；取消后时段自动恢复可用。
+  - 预约状态为 `pending` → `confirmed` → `completed`，或 `pending` / `confirmed` → `cancelled`。
   - 所有数据为前端内存态，刷新页面即重置；医生密码明文存于 JSON（仅原型用途）。
   - 登录/提交/回复使用 `setTimeout(..., 500)` 模拟异步请求，无真实后端调用。
 
@@ -67,14 +74,17 @@ qa-live-healthcare/
 │   ├── data/                           # 初始 JSON 数据
 │   │   ├── doctor-user-list.json
 │   │   ├── patient-user.json
-│   │   └── question-list.json
+│   │   ├── question-list.json
+│   │   └── appointment-list.json       # 预约种子数据
 │   ├── components/                     # AppHeader / AppFooter / HelloWorld
 │   └── views/                          # 页面组件
-│       ├── Home.vue                    # 首页、统计、开放诊室
+│       ├── Home.vue                    # 首页、统计、开放诊室与预约入口
 │       ├── Consultation.vue            # 患者身份验证与提问
-│       ├── Doctors.vue                 # 医生列表
+│       ├── AppointmentBooking.vue      # 患者预约提交
+│       ├── MyAppointments.vue          # 我的预约与取消
+│       ├── Doctors.vue                 # 医生列表与预约入口
 │       ├── DoctorLogin.vue             # 医生登录
-│       ├── DoctorRoom.vue              # 医生诊室、回复问题
+│       ├── DoctorRoom.vue              # 医生诊室、问题回复与预约管理
 │       └── About.vue                   # 关于页
 ├── index.html                          # HTML 入口（挂载 #app）
 ├── vite.config.ts                      # Vite 配置（仅 vue 插件）
@@ -86,7 +96,7 @@ qa-live-healthcare/
 ### 关键目录与文件说明
 
 - `.asdm/contexts/`：供 AI 模型注入使用的上下文文件，本索引是唯一入口。
-- `src/store/index.ts`：领域模型（`Doctor` / `Patient` / `Question`）与全部业务操作，新增业务能力优先扩展此处。
+- `src/store/index.ts`：领域模型（`Doctor` / `Patient` / `Question` / `Appointment`）与全部业务操作，新增业务能力优先扩展此处。
 - `src/views/`：页面级组件，配合 `src/router/index.ts` 使用。
 - `src/data/`：应用启动时的种子数据，无后端数据源。
 
@@ -97,6 +107,9 @@ qa-live-healthcare/
 | `/` | `Home` | [`Home.vue`](../../src/views/Home.vue) | 首页、平台统计、开放诊室入口 |
 | `/consultation` | `Consultation` | [`Consultation.vue`](../../src/views/Consultation.vue) | 患者身份验证、提问、查看我的问题 |
 | `/consultation/:doctorUsername` | `ConsultationRoom` | [`Consultation.vue`](../../src/views/Consultation.vue) | 带指定医生的问诊入口 |
+| `/appointment` | `Appointment` | [`AppointmentBooking.vue`](../../src/views/AppointmentBooking.vue) | 患者预约提交 |
+| `/appointment/:doctorUsername` | `AppointmentRoom` | [`AppointmentBooking.vue`](../../src/views/AppointmentBooking.vue) | 带指定医生的预约入口 |
+| `/appointments` | `MyAppointments` | [`MyAppointments.vue`](../../src/views/MyAppointments.vue) | 我的预约与取消 |
 | `/doctors` | `Doctors` | [`Doctors.vue`](../../src/views/Doctors.vue) | 医生团队列表与在线状态 |
 | `/doctor/login` | `DoctorLogin` | [`DoctorLogin.vue`](../../src/views/DoctorLogin.vue) | 医生登录 |
 | `/doctor/room/:username` | `DoctorRoom` | [`DoctorRoom.vue`](../../src/views/DoctorRoom.vue) | 医生诊室、待响应/已解答问题 |
@@ -119,8 +132,9 @@ qa-live-healthcare/
 - `Doctor`：`id`、`username`、`password`、`name`、`title`、`department`、`avatar`、`experience`、`specialties`、`isActive`。
 - `Patient`：`id`、`name`、`birthday`、`phone`、`gender`。
 - `Question`：`id`、`patientId`、`patientName`、`doctorId`、`doctorName`、`question`、`submitTime`、`status`（`pending` / `answered`）、`answer`、`answerTime`。
+- `Appointment`：`id`、`patientId`、`patientName`、`doctorId`、`doctorName`、`date`、`timeSlot`、`reason`、`status`（`pending` / `confirmed` / `completed` / `cancelled`）、`createTime`、`cancelTime`。
 
-初始 JSON 快照：医生 5 名（4 名在线，1 名离线）、患者 5 名、问题 7 条（3 条已解答、4 条待解答）。运行时新增患者 ID 为 `patient${Date.now()}`，新增问题 ID 为 `q${Date.now()}`。
+初始 JSON 快照：医生 5 名（4 名在线，1 名离线）、患者 5 名、问题 7 条（3 条已解答、4 条待解答）、预约 5 条（覆盖四种状态）。运行时新增患者 ID 为 `patient${Date.now()}`，新增问题 ID 为 `q${Date.now()}`，新增预约 ID 为 `apt${Date.now()}`。
 
 ## 开发指南
 
@@ -149,6 +163,10 @@ flowchart LR
     D[医生登录页] -->|登录| R[医生诊室]
     R -->|回复 / 标记解答| S
     S -->|问题与状态| C
+    B[预约挂号 / 我的预约] -->|身份验证、查询可用时段、提交/取消| S
+    R -->|确认 / 完成 / 取消预约| S
+    S -->|预约状态| B
+    S -->|预约状态| R
 ```
 
 ## AI 模型使用指引
@@ -194,3 +212,4 @@ flowchart LR
 | 1.0.0 | 2026-12-02 | 初始上下文索引生成 | WorkBuddy |
 | 1.1.0 | 2026-12-02 | 按 context-builder 规范重建索引，补充路由/数据快照/约束说明并修正源码相对链接 | CodeBuddy |
 | 1.1.1 | 2026-12-02 | 补全 data-models、standard-project-structure、standard-coding-style、api、deployment、architecture 六份上下文并同步导航 | CodeBuddy |
+| 1.2.0 | 2026-12-02 | 同步预约挂号功能：新增 Appointment 实体、11 个 store 方法、3 条路由与 2 个页面，补充状态机与原型限制 | CodeBuddy |

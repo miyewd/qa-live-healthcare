@@ -32,6 +32,8 @@ flowchart LR
 erDiagram
     DOCTOR ||--o{ QUESTION : "接收"
     PATIENT ||--o{ QUESTION : "提交"
+    DOCTOR ||--o{ APPOINTMENT : "接诊"
+    PATIENT ||--o{ APPOINTMENT : "预约"
 
     DOCTOR {
         string id PK
@@ -66,6 +68,20 @@ erDiagram
         string answer
         string answerTime
     }
+
+    APPOINTMENT {
+        string id PK
+        string patientId FK
+        string patientName
+        string doctorId FK
+        string doctorName
+        string date
+        string timeSlot
+        string reason
+        string status
+        string createTime
+        string cancelTime
+    }
 ```
 
 说明：
@@ -73,6 +89,8 @@ erDiagram
 - 关系仅通过字符串 ID 约定表达，**没有数据库外键约束、级联操作或引用完整性检查**。
 - `Question` 中的 `patientName`、`doctorName` 是冗余快照字段，与 `Patient.name`、`Doctor.name` 不自动同步；新增问题时由页面从当前上下文写入。
 - `answer` / `answerTime` 允许为 `null`，表示尚未回复。
+- `Appointment` 同样只保存 ID 与姓名快照；科室由页面通过 `doctorId` 从 `Doctor` 记录读取。
+- `cancelTime` 允许为 `null`，表示未取消；取消后写入 ISO 字符串。
 
 ## 实体定义
 
@@ -144,6 +162,35 @@ export interface Question {
 - 新增问题由 `addQuestion()` 生成 `id = q${Date.now()}` 并填充默认状态。
 - 种子数据：[`src/data/question-list.json`](../../src/data/question-list.json)（7 条：3 条已解答、4 条待解答）。
 
+### Appointment（预约）
+
+**用途**：表示患者为线下门诊预约医生、日期与时段的记录，覆盖提交、确认、完成、取消生命周期。
+
+```typescript
+export type AppointmentStatus = 'pending' | 'confirmed' | 'completed' | 'cancelled';
+
+export interface Appointment {
+  id: string;
+  patientId: string;
+  patientName: string;
+  doctorId: string;
+  doctorName: string;
+  date: string;
+  timeSlot: string;
+  reason: string;
+  status: AppointmentStatus;
+  createTime: string;
+  cancelTime: string | null;
+}
+```
+
+- `date` 格式 `YYYY-MM-DD`；`timeSlot` 取 `APPOINTMENT_TIME_SLOTS` 中的固定值。
+- `status` 为四态状态机：`pending` → `confirmed` → `completed`，或 `pending` / `confirmed` → `cancelled`。
+- 时段占用以「非 `cancelled` 预约」为准；`completed` 仍占用历史时段。
+- 新增预约由 `addAppointment()` 校验后生成 `id = apt${Date.now()}`、`status = 'pending'`、ISO `createTime` 与 `cancelTime = null`。
+- 常量：`APPOINTMENT_TIME_SLOTS`（`['09:00', '09:30', '10:00', '10:30', '14:00', '14:30', '15:00', '15:30'] as const`）、`MAX_APPOINTMENT_DAYS = 14`。
+- 种子数据：[`src/data/appointment-list.json`](../../src/data/appointment-list.json)（5 条，覆盖四种状态）。
+
 ### State（全局状态容器）
 
 ```typescript
@@ -151,6 +198,7 @@ interface State {
   doctors: Doctor[];
   patients: Patient[];
   questions: Question[];
+  appointments: Appointment[];
   currentDoctor: Doctor | null;
   currentPatient: Patient | null;
 }
@@ -159,6 +207,7 @@ const state = reactive<State>({
   doctors: doctorData as Doctor[],
   patients: patientData as Patient[],
   questions: questionData as Question[],
+  appointments: appointmentData as Appointment[],
   currentDoctor: null,
   currentPatient: null,
 });
@@ -170,6 +219,8 @@ const state = reactive<State>({
 
 1. `Doctor` → `Question`：一名医生可接收多个问题，通过 `Question.doctorId` 关联（`getQuestionsByDoctor`）。
 2. `Patient` → `Question`：一名患者可提交多个问题，通过 `Question.patientId` 关联（`getQuestionsByPatient`）。
+3. `Doctor` → `Appointment`：一名医生可对应多个预约，通过 `Appointment.doctorId` 关联（`getAppointmentsByDoctor`）。
+4. `Patient` → `Appointment`：一名患者可拥有多个预约，通过 `Appointment.patientId` 关联（`getAppointmentsByPatient`）。
 
 ### 会话引用
 
@@ -239,6 +290,41 @@ stateDiagram-v2
 
 说明：状态只能从 `pending` 单向流转到 `answered`；`markQuestionAsAnswered()` 没有前置状态检查，对已解答问题再次调用会覆盖 `answer` 为「已口述解答」。
 
+### 预约提交与取消流程
+
+```mermaid
+sequenceDiagram
+    participant P as 患者页面
+    participant D as 医生页面
+    participant S as store（内存）
+
+    P->>S: verifyPatient(name, birthday)
+    P->>S: getAvailableTimeSlots(doctorId, date)
+    S-->>P: 排除 cancelled 的空闲时段
+    P->>S: isSlotAvailable(doctorId, date, slot)
+    P->>S: addAppointment(payload)
+    S->>S: 校验医生/日期/时段/事由后 push(pending)
+    D->>S: getAppointmentsByDoctor(doctorId)
+    D->>S: confirmAppointment / completeAppointment / cancelAppointment
+    S->>S: 按状态机更新 status 与 cancelTime
+    S-->>P: computed 重新计算，患者看到同步状态
+```
+
+### Appointment 状态流转
+
+```mermaid
+stateDiagram-v2
+    [*] --> pending : addAppointment()
+    pending --> confirmed : confirmAppointment()
+    confirmed --> completed : completeAppointment()
+    pending --> cancelled : cancelAppointment()
+    confirmed --> cancelled : cancelAppointment()
+    completed --> [*]
+    cancelled --> [*]
+```
+
+说明：`completed` 与 `cancelled` 为终态；`cancelled` 记录不再占用时段，`completed` 仍占用历史时段。取消仅允许未过期日期，页面通过 `isBookableDate()` 与 store 双重校验。
+
 ## 数据校验规则
 
 校验分散在页面表单与 store 方法中，无统一 schema。
@@ -251,6 +337,11 @@ stateDiagram-v2
 | 问题内容 | [`Consultation.vue`](../../src/views/Consultation.vue) | `questionForm.question.trim()` 非空 |
 | 医生用户名/密码 | [`DoctorLogin.vue`](../../src/views/DoctorLogin.vue) | `rules.username` / `rules.password` 必填；store 明文精确匹配 |
 | 回复内容 | [`DoctorRoom.vue`](../../src/views/DoctorRoom.vue) | `answerText.trim()` 非空 |
+| 预约医生 | [`AppointmentBooking.vue`](../../src/views/AppointmentBooking.vue) | 仅 `isActive: true` 医生可选；路由参数预选离线医生时提示并清空 |
+| 预约日期 | [`AppointmentBooking.vue`](../../src/views/AppointmentBooking.vue) | `disabledDate` 调用 `store.isBookableDate()`，限今天起 14 天 |
+| 预约时段 | `store` + 提交页 | `timeSlot` 属于固定常量且 `isSlotAvailable()` 为 `true`，提交前二次校验 |
+| 就诊事由 | [`AppointmentBooking.vue`](../../src/views/AppointmentBooking.vue) | `reason.trim()` 非空 |
+| 取消预约 | [`MyAppointments.vue`](../../src/views/MyAppointments.vue)、[`DoctorRoom.vue`](../../src/views/DoctorRoom.vue) | 仅 `pending` / `confirmed` 且未过期可取消；确认弹窗 + 500ms 模拟异步 |
 
 未实施的校验：无字段长度/格式限制、无 ID 唯一性检查、无 `doctorId` / `patientId` 存在性检查、无生日合法性校验（除日期选择器外）、无后端校验。
 
@@ -331,6 +422,42 @@ stateDiagram-v2
 }
 ```
 
+### Appointment 示例（待确认）
+
+```json
+{
+  "id": "apt001",
+  "patientId": "patient001",
+  "patientName": "赵明",
+  "doctorId": "doc001",
+  "doctorName": "张伟医生",
+  "date": "2026-12-05",
+  "timeSlot": "09:00",
+  "reason": "胸闷复查",
+  "status": "pending",
+  "createTime": "2026-12-02T08:30:00",
+  "cancelTime": null
+}
+```
+
+### Appointment 示例（已取消）
+
+```json
+{
+  "id": "apt004",
+  "patientId": "patient004",
+  "patientName": "吴芳",
+  "doctorId": "doc005",
+  "doctorName": "陈杰医生",
+  "date": "2026-12-06",
+  "timeSlot": "10:00",
+  "reason": "胃痛咨询",
+  "status": "cancelled",
+  "createTime": "2026-12-01T11:00:00",
+  "cancelTime": "2026-12-01T12:00:00"
+}
+```
+
 ## 数据访问模式
 
 ### store 方法清单
@@ -345,6 +472,17 @@ stateDiagram-v2
 | `logoutPatient` | 无 | `void` | 清空 `currentPatient` |
 | `getQuestionsByDoctor` | `doctorId` | `Question[]` | `filter` 按医生 ID 查询 |
 | `getQuestionsByPatient` | `patientId` | `Question[]` | `filter` 按患者 ID 查询 |
+| `getAppointmentsByPatient` | `patientId` | `Appointment[]` | 按患者 ID 过滤预约 |
+| `getAppointmentsByDoctor` | `doctorId` | `Appointment[]` | 按医生 ID 过滤预约 |
+| `getAppointmentById` | `id` | `Appointment \| undefined` | 按 ID 查找预约 |
+| `getAppointmentsBySlot` | `doctorId, date, timeSlot` | `Appointment[]` | 查询该时段非取消预约 |
+| `isSlotAvailable` | `doctorId, date, timeSlot` | `boolean` | 时段是否未被非取消预约占用 |
+| `getAvailableTimeSlots` | `doctorId, date` | `string[]` | 按固定顺序返回空闲时段 |
+| `isBookableDate` | `date` | `boolean` | 判断日期是否在今天起 14 天内 |
+| `addAppointment` | 预约字段（不含系统字段） | `Appointment \| null` | 校验医生/日期/时段/事由后新增 `pending` 记录 |
+| `confirmAppointment` | `id` | `boolean` | `pending → confirmed` |
+| `completeAppointment` | `id` | `boolean` | `confirmed → completed` |
+| `cancelAppointment` | `id` | `boolean` | `pending/confirmed` 且未过期时取消并写入 `cancelTime` |
 | `addQuestion` | 问题字段（不含系统字段） | `Question` | 生成 ID/时间，状态置 `pending` 后 push |
 | `answerQuestion` | `questionId, answer` | `void` | 置 `answered`，写入回复与时间 |
 | `markQuestionAsAnswered` | `questionId` | `void` | 置 `answered`，回复固定为「已口述解答」 |

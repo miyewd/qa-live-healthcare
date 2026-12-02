@@ -26,10 +26,14 @@ qa-live-healthcare/
 │   ├── vite-env.d.ts                   # Vite 类型声明
 │   ├── assets/vue.svg                  # 需构建处理的资源
 │   ├── components/                     # AppHeader / AppFooter / HelloWorld
-│   ├── data/                           # 三份 JSON 种子数据
-│   ├── router/index.ts                 # 路由表
+│   ├── data/                           # 四份 JSON 种子数据（医生/患者/问题/预约）
+│   │   ├── doctor-user-list.json
+│   │   ├── patient-user.json
+│   │   ├── question-list.json
+│   │   └── appointment-list.json
+│   ├── router/index.ts                 # 路由表（10 条路由）
 │   ├── store/index.ts                  # 全局状态、领域类型与业务方法
-│   └── views/                          # 六个路由级页面
+│   └── views/                          # 八个页面组件（含预约提交与我的预约）
 ├── index.html                          # HTML 入口
 ├── vite.config.ts                      # Vite 配置
 ├── tsconfig.json                       # TS 项目引用

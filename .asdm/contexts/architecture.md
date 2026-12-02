@@ -20,7 +20,7 @@ flowchart TB
         SHELL["src/App.vue<br/>Header / RouterView / Footer"]
 
         subgraph Presentation["表现层"]
-            VIEWS["views/<br/>6 个路由页面"]
+            VIEWS["views/<br/>8 个页面组件<br/>共 10 条路由"]
             COMPS["components/<br/>布局与通用组件"]
         end
 
@@ -65,10 +65,10 @@ flowchart TB
 | HTML 入口 | 提供 `#app` 挂载点，加载 `src/main.ts` | [`index.html`](../../index.html) |
 | 应用入口 | 创建 Vue app，注册 Ant Design Vue 与路由，挂载到 `#app` | [`src/main.ts`](../../src/main.ts) |
 | 布局外壳 | `a-layout` + Header / RouterView / Footer | [`src/App.vue`](../../src/App.vue) |
-| 路由表 | 7 条路由，含两个动态参数路由 | [`src/router/index.ts`](../../src/router/index.ts) |
-| 全局状态 | `Doctor` / `Patient` / `Question` 类型、状态、12 个业务方法 | [`src/store/index.ts`](../../src/store/index.ts) |
-| 种子数据 | 启动时导入的医生/患者/问题 JSON | [`src/data/`](../../src/data/) |
-| 页面组件 | 首页、医生列表、问诊、医生登录、医生诊室、关于页 | [`src/views/`](../../src/views/) |
+| 路由表 | 10 条路由，含三个动态参数路由 | [`src/router/index.ts`](../../src/router/index.ts) |
+| 全局状态 | `Doctor` / `Patient` / `Question` / `Appointment` 类型、状态、23 个业务方法（含 11 个预约方法） | [`src/store/index.ts`](../../src/store/index.ts) |
+| 种子数据 | 启动时导入的医生/患者/问题/预约 JSON | [`src/data/`](../../src/data/) |
+| 页面组件 | 首页、医生列表、问诊、预约提交、我的预约、医生登录、医生诊室、关于页 | [`src/views/`](../../src/views/) |
 | 复用组件 | 顶部导航、页脚、模板残留 `HelloWorld.vue` | [`src/components/`](../../src/components/) |
 | 全局样式 | 基础重置与排版 | [`src/style.css`](../../src/style.css) |
 | 构建配置 | Vite 插件（仅 Vue）；TS 项目引用与严格模式 | [`vite.config.ts`](../../vite.config.ts)、[`tsconfig.json`](../../tsconfig.json) |
@@ -119,6 +119,29 @@ sequenceDiagram
 
 流程前提与业务规则见 [`data-models.md`](./data-models.md)，接口签名见 [`api.md`](./api.md)。
 
+### 预约提交与状态流转
+
+```mermaid
+sequenceDiagram
+    participant P as 患者预约页
+    participant D as 医生诊室
+    participant S as store
+    participant ST as reactive state
+
+    P->>S: verifyPatient(name, birthday)
+    P->>S: getAvailableTimeSlots(doctorId, date)
+    P->>S: isSlotAvailable(doctorId, date, slot)
+    P->>S: addAppointment(payload)
+    S->>ST: push Appointment(pending)
+    D->>S: getAppointmentsByDoctor(doctorId)
+    D->>S: confirmAppointment / completeAppointment / cancelAppointment
+    S->>ST: 更新 status / cancelTime
+    ST-->>P: computed 重新计算，患者看到同步状态
+    ST-->>D: computed 重新计算，医生看到同步状态
+```
+
+预约只可选择 `isActive: true` 的医生，日期限今天起 14 天，时段取固定 8 个候选值；非 `cancelled` 预约占用时段，取消后自动释放。状态机为 `pending → confirmed → completed` 或 `pending/confirmed → cancelled`。
+
 ## 设计模式（实际使用）
 
 | 模式 | 体现 | 说明 |
@@ -153,7 +176,7 @@ sequenceDiagram
 
 ## 性能与可扩展性
 
-- 数据量极小（种子：5 医生 / 5 患者 / 7 问题），所有查询为数组 `filter` / `find` 线性扫描，无需索引或分页。
+- 数据量极小（种子：5 医生 / 5 患者 / 7 问题 / 5 预约），所有查询为数组 `filter` / `find` 线性扫描，无需索引或分页。
 - `computed` 缓存派生结果，避免模板中重复过滤。
 - 路由页面均为**静态 import**（见 [`src/router/index.ts`](../../src/router/index.ts)），未配置路由懒加载；规模增长后可改为动态 `import()` 分块。
 - 远程图片未做懒加载或本地化，网络状况会影响首屏表现。

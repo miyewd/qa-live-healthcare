@@ -40,6 +40,17 @@
 | 问题 | `addQuestion` | `(问题字段)` | `Question` | 向 `questions` 追加 `pending` 问题 |
 | 问题 | `answerQuestion` | `(questionId, answer)` | `void` | 更新 `status` / `answer` / `answerTime` |
 | 问题 | `markQuestionAsAnswered` | `(questionId)` | `void` | 标记为已解答，回复固定文本 |
+| 预约 | `getAppointmentsByPatient` | `(patientId)` | `Appointment[]` | 无 |
+| 预约 | `getAppointmentsByDoctor` | `(doctorId)` | `Appointment[]` | 无 |
+| 预约 | `getAppointmentById` | `(id)` | `Appointment \| undefined` | 无 |
+| 预约 | `getAppointmentsBySlot` | `(doctorId, date, timeSlot)` | `Appointment[]` | 无；排除 `cancelled` |
+| 预约 | `isSlotAvailable` | `(doctorId, date, timeSlot)` | `boolean` | 无 |
+| 预约 | `getAvailableTimeSlots` | `(doctorId, date)` | `string[]` | 无 |
+| 预约 | `isBookableDate` | `(date)` | `boolean` | 无 |
+| 预约 | `addAppointment` | `(预约字段)` | `Appointment \| null` | 校验通过后 push `pending` 记录 |
+| 预约 | `confirmAppointment` | `(id)` | `boolean` | `pending → confirmed` |
+| 预约 | `completeAppointment` | `(id)` | `boolean` | `confirmed → completed` |
+| 预约 | `cancelAppointment` | `(id)` | `boolean` | 取消并写 `cancelTime`，释放时段 |
 | 统计 | `getStatistics` | `()` | 统计对象 | 无 |
 
 完整实现见 [`src/store/index.ts`](../../src/store/index.ts)，类型定义见 [`data-models.md`](./data-models.md)。
@@ -324,6 +335,48 @@
 
 **注意**：该方法不检查当前状态，对已解答问题再次调用会覆盖原回复内容。
 
+### 预约域
+
+**源码**：[`src/store/index.ts`](../../src/store/index.ts) · **调用方**：[`AppointmentBooking.vue`](../../src/views/AppointmentBooking.vue)、[`MyAppointments.vue`](../../src/views/MyAppointments.vue)、[`DoctorRoom.vue`](../../src/views/DoctorRoom.vue)
+
+#### 查询方法
+
+| 方法 | 输入 | 成功返回 | 说明 |
+|---|---|---|---|
+| `getAppointmentsByPatient` | `patientId` | `Appointment[]` | 按患者 ID 过滤，无匹配返回 `[]` |
+| `getAppointmentsByDoctor` | `doctorId` | `Appointment[]` | 按医生 ID 过滤，无匹配返回 `[]` |
+| `getAppointmentById` | `id` | `Appointment \| undefined` | 按 ID 查找 |
+| `getAppointmentsBySlot` | `doctorId, date, timeSlot` | `Appointment[]` | 仅返回非 `cancelled` 记录 |
+| `isSlotAvailable` | `doctorId, date, timeSlot` | `boolean` | 时段未被非取消预约占用时为 `true` |
+| `getAvailableTimeSlots` | `doctorId, date` | `string[]` | 按 `APPOINTMENT_TIME_SLOTS` 顺序返回空闲时段 |
+| `isBookableDate` | `date`（`YYYY-MM-DD`） | `boolean` | 今天至今天 +14 天（闭区间）内为 `true`；非法日期为 `false` |
+
+#### addAppointment(payload)
+
+新增预约。入参为 `Omit<Appointment, 'id' | 'createTime' | 'status' | 'cancelTime'>`。校验顺序：医生存在且 active → 日期可预约 → 时段属于常量 → 时段空闲 → 事由 `trim()` 非空。成功返回 `pending` 预约（`id = apt${Date.now()}`、ISO `createTime`、`cancelTime = null`）；任一校验失败返回 `null` 且不修改数组。
+
+```json
+{
+  "patientId": "patient001",
+  "patientName": "赵明",
+  "doctorId": "doc001",
+  "doctorName": "张伟医生",
+  "date": "2026-12-03",
+  "timeSlot": "09:00",
+  "reason": "胸闷复查"
+}
+```
+
+#### 状态变更方法
+
+| 方法 | 成功条件 | 返回 | 失败行为 |
+|---|---|---|---|
+| `confirmAppointment(id)` | 当前 `pending` | `true` | 其他状态或 ID 不存在返回 `false` |
+| `completeAppointment(id)` | 当前 `confirmed` | `true` | 其他状态或 ID 不存在返回 `false` |
+| `cancelAppointment(id)` | `pending` / `confirmed` 且日期未过期 | `true` | 其他状态、过期或 ID 不存在返回 `false`；不覆盖 `cancelTime` |
+
+`cancelAppointment` 成功后写入 ISO `cancelTime`，该时段由 `isSlotAvailable()` 自动恢复可用。所有方法同步执行，无 Promise、无网络请求。`addAppointment` 的 `apt${Date.now()}` ID 在原型内不处理同一毫秒连续新增的冲突。
+
 ### 统计域
 
 #### getStatistics()
@@ -354,7 +407,10 @@
 | `/` | `Home` | 无 | 首页 | 公开 |
 | `/consultation` | `Consultation` | 无 | 患者问诊 | 公开；进入后需身份验证 |
 | `/consultation/:doctorUsername` | `ConsultationRoom` | `doctorUsername` | 指定医生问诊 | 医生须存在且 `isActive` |
-| `/doctors` | `Doctors` | 无 | 医生列表 | 公开；离线医生不可进入诊室 |
+| `/appointment` | `Appointment` | 无 | 患者预约提交 | 公开；进入后需身份验证 |
+| `/appointment/:doctorUsername` | `AppointmentRoom` | `doctorUsername` | 指定医生预约 | 医生须存在且 `isActive`，否则页面提示 |
+| `/appointments` | `MyAppointments` | 无 | 我的预约 | 公开；进入后需身份验证 |
+| `/doctors` | `Doctors` | 无 | 医生列表 | 公开；离线医生不可进入诊室、不可预约 |
 | `/doctor/login` | `DoctorLogin` | 无 | 医生登录 | 公开 |
 | `/doctor/room/:username` | `DoctorRoom` | `username` | 医生诊室 | 未登录或账号不匹配跳转登录页 |
 | `/about` | `About` | 无 | 关于页 | 公开 |
@@ -398,6 +454,11 @@ npm run build      # 类型检查 + 构建验证
 | 文字回复 | 医生诊室点击「文字回复」并提交 | `answerQuestion` 将状态改为 `answered`，患者端可见回复 |
 | 标记解答 | 点击「标记已解答」 | `markQuestionAsAnswered` 写入「已口述解答」 |
 | 统计核对 | 打开首页 | 初始显示 5 医生 / 7 问题 / 4 待响应 / 4 在线诊室 |
+| 预约提交 | `/appointment` 验证身份后选 online 医生、日期与空闲时段提交 | `addAppointment` 返回 `pending`，跳转 `/appointments` 并可见新记录 |
+| 时段冲突 | 对同一医生/日期/时段再次提交 | 页面提示「该时段已被预约，请选择其他时段」，无新记录 |
+| 患者取消 | `/appointments` 取消一条 `pending` 预约 | 状态变为「已取消」，`cancelTime` 非空，时段恢复可选 |
+| 医生流转 | 医生诊室对预约依次点击确认、完成 | `pending → confirmed → completed`，患者端同步可见 |
+| 离线医生 | 通过 `/appointment/dr-liu-min` 进入 | 不预选医生并提示「该医生暂不可预约」 |
 
 > 若后续引入真实后端，应为上述程序接口建立对应的 HTTP 契约（端点、状态码、错误体、鉴权），并补充自动化测试；届时本文档需整体改写。
 
@@ -418,6 +479,7 @@ npm run build      # 类型检查 + 构建验证
 | 版本 | 日期 | 变更 |
 |---|---|---|
 | 1.0.0 | 2026-12-02 | 基于实际前端原型建立接口文档：无 HTTP API，记录 store 程序接口、路由接口与手动验收方式 |
+| 1.1.0 | 2026-12-02 | 新增预约域接口：7 个查询/判断方法、4 个变更方法、3 条预约路由与对应手动验收场景 |
 
 ---
 
